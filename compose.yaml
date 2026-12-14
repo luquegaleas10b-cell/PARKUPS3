@@ -1,0 +1,153 @@
+
+services:
+
+  # Base de datos PostgreSQL
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+
+    env_file:
+      - .env
+
+    environment:
+      POSTGRES_DB: ${DB_NAME}
+      POSTGRES_USER: ${DB_USER}
+      POSTGRES_PASSWORD: ${DB_PASSWORD}
+
+    volumes:
+      - parkups_data:/var/lib/postgresql/data
+      - ./db/init.sql:/docker-entrypoint-initdb.d/01-init.sql:ro
+
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+    networks:
+      - parkups_network
+
+
+  # Servidor central
+  central:
+    build:
+      context: .
+      dockerfile: central/Dockerfile
+
+    restart: unless-stopped
+
+    env_file:
+      - .env
+
+    environment:
+      HOST: 0.0.0.0
+      PORT_TCP: 5001
+      PORT_ADMIN: 5002
+      PORT_UDP: 6000
+      DB_HOST: db
+
+    depends_on:
+      db:
+        condition: service_healthy
+
+    ports:
+      - "5002:5002/tcp"
+      - "6000:6000/udp"
+
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import socket; s=socket.create_connection(('127.0.0.1',5001),timeout=3); s.close()"
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+
+    networks:
+      - parkups_network
+
+
+  # Garitas
+  garita:
+    build:
+      context: .
+      dockerfile: garita/Dockerfile
+
+    restart: unless-stopped
+
+    env_file:
+      - .env
+
+    environment:
+      HOST: central
+      PORT_TCP: 5001
+      PORT_UDP: 6000
+      ZONA: auto
+
+    depends_on:
+      central:
+        condition: service_healthy
+
+    networks:
+      - parkups_network
+
+
+  # Panel de monitoreo
+  panel:
+    build:
+      context: .
+      dockerfile: panel/Dockerfile
+
+    restart: unless-stopped
+
+    env_file:
+      - .env
+
+    environment:
+      HOST: central
+      PORT_UDP: 6000
+
+    depends_on:
+      central:
+        condition: service_healthy
+
+    networks:
+      - parkups_network
+
+
+  # Administrador: ejecución bajo demanda
+  admin:
+    build:
+      context: .
+      dockerfile: admin/Dockerfile
+
+    profiles:
+      - herramientas
+
+    env_file:
+      - .env
+
+    environment:
+      HOST: central
+      PORT_ADMIN: 5002
+
+    depends_on:
+      central:
+        condition: service_healthy
+
+    networks:
+      - parkups_network
+
+
+# Red interna del proyecto
+networks:
+  parkups_network:
+    driver: bridge
+
+
+# Volumen persistente de PostgreSQL
+volumes:
+  parkups_data:
